@@ -618,7 +618,7 @@ def build_protected_lua(code: str, target: str = "luau") -> tuple[str, int]:
     v_fn = make_ident(4)
     s1, s2 = random.sample(range(1000, 9999), 2)
 
-    header = "-- this was generated using KryovexOBF at https://kryovexobf.onrender.com"
+    header = "-- this was generated using KryovexOBF at https://kryovexobf.vercel.app"
     lua_out = (
         f"{header}\n"
         f"return (function(...) "
