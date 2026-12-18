@@ -6,8 +6,6 @@ import os
 
 app = Flask(__name__)
 
-BASE85_CHARS = list("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~")
-
 HTML_PAGE = """<!doctype html>
 <html lang="tr">
 <head>
@@ -497,11 +495,11 @@ print(selam("Kryovex"))</textarea>
           <div class="card-grid">
             <div class="info-card">
               <h3>Rastgele Değişken & Durum Üretimi</h3>
-              <p>Her çalıştırmada yeni rastgele değişken adları, zincir anahtarları ve durum (state) sayıları üretilir.</p>
+              <p>Her çalıştırmada yeni rastgele değişken adları, XOR anahtarı ve durum (state) sayıları üretilir.</p>
             </div>
             <div class="info-card">
               <h3>Solara & Delta Uyumluluğu</h3>
-              <p>Özel Base85 alfabe eşlemesi, <code>bit32.bxor</code> + yedek XOR ve <code>loadstring</code> ile çalışır.</p>
+              <p>Doğru Base85 byte çözme sırası, <code>bit32.bxor</code> + yedek XOR döngüsü ve <code>loadstring</code> ile çalışır.</p>
             </div>
           </div>
         </section>
@@ -560,7 +558,7 @@ print(selam("Kryovex"))</textarea>
         if (!res.ok) throw new Error(data.error || "İşlem başarısız");
         outputEl.value = data.output;
         refreshCounts();
-        statusText.textContent = `Tamamlandı (${data.target}) — Key: ${data.key}`;
+        statusText.textContent = `Tamamlandı (${data.target}) — XOR Key: ${data.key}`;
       } catch (err) {
         statusText.textContent = "Hata: " + err.message;
       } finally {
@@ -602,62 +600,12 @@ def make_ident(length: int = 5) -> str:
     return f"{first}{rest}"
 
 
-def make_junk_locals_grouped(total_chars: int = 35000) -> str:
-    if total_chars <= 0:
-        return ""
-    pool = string.ascii_letters + string.digits + "_"
-    parts = []
-    remaining = total_chars
-
-    while remaining > 0:
-        count = random.randint(2, 7)
-        names = []
-        for _ in range(count):
-            name_len = random.randint(3, 12)
-            first = random.choice(string.ascii_letters)
-            rest = "".join(random.choices(pool, k=name_len - 1))
-            names.append(f"{first}{rest}")
-
-        stmt = "local " + ",".join(names) + " "
-        if len(stmt) > remaining:
-            avail = remaining - len("local  ")
-            if avail >= 2:
-                first = random.choice(string.ascii_letters)
-                rest = "".join(random.choices(pool, k=avail - 1))
-                stmt = f"local {first}{rest} "
-            else:
-                break
-        parts.append(stmt)
-        remaining -= len(stmt)
-
-    return "".join(parts)
-
-
 def build_protected_lua(code: str, target: str = "luau") -> tuple[str, int]:
     raw = code.encode("utf-8")
-    k1 = random.randint(19, 239)
-    k2 = random.randint(19, 239)
-    salt = random.randint(3, 29)
-
-    enc_bytes = bytearray()
-    for i, b in enumerate(raw):
-        prev_plain = raw[i - 1] if i > 0 else 0
-        m1 = (k1 + i * salt) & 0xFF
-        m2 = (prev_plain ^ k2) & 0xFF
-        enc_bytes.append(((b ^ m2) + m1) & 0xFF)
-
-    b85_std = base64.b85encode(bytes(enc_bytes)).decode("ascii")
-
-    shuffled = BASE85_CHARS[:]
-    random.shuffle(shuffled)
-    custom_alpha = "".join(shuffled)
-    std_to_custom = {std: cust for std, cust in zip(BASE85_CHARS, shuffled)}
-    mapped_payload = "".join(std_to_custom[ch] for ch in b85_std)
-    pad_char = shuffled[-1]
-
-    safe_payload = mapped_payload.replace("\\", "\\\\").replace('"', '\\"')
-    safe_alpha = custom_alpha.replace("\\", "\\\\").replace("'", "\\'")
-    safe_pad = pad_char.replace("\\", "\\\\").replace("'", "\\'")
+    xor_key = random.randint(19, 245)
+    xored = bytes([b ^ xor_key for b in raw])
+    payload = base64.b85encode(xored).decode("ascii")
+    safe_payload = payload.replace("\\", "\\\\").replace('"', '\\"')
 
     v_buf = make_ident(5)
     v_idx = make_ident(4)
@@ -668,18 +616,7 @@ def build_protected_lua(code: str, target: str = "luau") -> tuple[str, int]:
     v_nbytes = make_ident(4)
     v_exec = make_ident(4)
     v_fn = make_ident(4)
-    v_alpha = make_ident(4)
-    v_map = make_ident(4)
-    v_raw = make_ident(4)
-    v_prev = make_ident(4)
-    v_m1 = make_ident(4)
-    v_m2 = make_ident(4)
-    v_dec = make_ident(4)
-
-    s1, s2, s3, s4 = random.sample(range(1000, 9999), 4)
-
-    junk_a = make_junk_locals_grouped(35000)
-    junk_b = make_junk_locals_grouped(35000)
+    s1, s2 = random.sample(range(1000, 9999), 2)
 
     header = "-- this was generated using KryovexOBF at https://kryovexobf.vercel.app"
     lua_out = (
@@ -691,30 +628,19 @@ def build_protected_lua(code: str, target: str = "luau") -> tuple[str, int]:
         f"local r,p=0,1 while a>0 or b>0 do "
         f"local x,y=a%2,b%2 if x~=y then r=r+p end "
         f"a,b,p=math.floor(a/2),math.floor(b/2),p*2 end return r end "
-        f"local {v_alpha}='{safe_alpha}' "
-        f"local {v_map}={{}} for k=1,#{v_alpha} do {v_map}[{v_alpha}:sub(k,k)]=k-1 end "
-        f"{junk_a}"
-        f'local {v_raw}="{safe_payload}" '
+        f"local alpha='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{{|}}~' "
+        f"local map={{}} for k=1,#alpha do map[alpha:sub(k,k)]=k-1 end "
+        f"local raw=\"{safe_payload}\" "
         f"while {v_st}~=0 do "
         f"if {v_st}=={s1} then "
-        f"{junk_b}"
-        f"while {v_idx}<=#{v_raw} do "
-        f"local {v_rem}=math.min(5,#{v_raw}-{v_idx}+1) local {v_acc}=0 "
-        f"for j=1,5 do local ch=(j<={v_rem}) and {v_raw}:sub({v_idx}+j-1,{v_idx}+j-1) or '{safe_pad}' {v_acc}={v_acc}*85+({v_map}[ch] or 0) end "
+        f"while {v_idx}<=#raw do "
+        f"local {v_rem}=math.min(5,#raw-{v_idx}+1) local {v_acc}=0 "
+        f"for j=1,5 do local ch=(j<={v_rem}) and raw:sub({v_idx}+j-1,{v_idx}+j-1) or '~' {v_acc}={v_acc}*85+(map[ch] or 0) end "
         f"local {v_nbytes}={v_rem}-1 "
         f"for k=1,{v_nbytes} do "
         f"local byte=math.floor({v_acc}/(256^(4-k)))%256 "
-        f"local pos=#{v_buf} "
-        f"local {v_prev}=(pos>0) and string.byte({v_buf}[pos]) or 0 "
-        f"local {v_m1}=({k1}+pos*{salt})%256 "
-        f"local {v_m2}={v_xor}({v_prev},{k2})%256 "
-        f"local {v_dec}={v_xor}((byte-{v_m1})%256,{v_m2})%256 "
-        f"{v_buf}[pos+1]=string.char({v_dec}) end "
+        f"{v_buf}[#{v_buf}+1]=string.char({v_xor}(byte,{xor_key})) end "
         f"{v_idx}={v_idx}+5 end {v_st}={s2} "
-        f"elseif {v_st}=={s3} then "
-        f"{v_st}={s2} "
-        f"elseif {v_st}=={s4} then "
-        f"{v_st}={s1} "
         f"elseif {v_st}=={s2} then "
         f"local {v_exec}=loadstring or load "
         f"{v_st}=0 "
@@ -724,7 +650,7 @@ def build_protected_lua(code: str, target: str = "luau") -> tuple[str, int]:
         f"end "
         f"end end end)(...)"
     )
-    return lua_out, k1
+    return lua_out, xor_key
 
 
 @app.route("/")
